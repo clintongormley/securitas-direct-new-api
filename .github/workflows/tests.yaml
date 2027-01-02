@@ -5,7 +5,34 @@ on:
     branches: [main]
   pull_request:
 
+concurrency:
+  # A new push to a pull request replaces its running checks. Every other run gets
+  # a group of its own, so none is cancelled.
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
 jobs:
+  # Whether the slow jobs have anything to test. Only a docs-only pull request says no:
+  # main and the schedule always run everything, and so does a failure to decide.
+  changes:
+    runs-on: ubuntu-latest
+    outputs:
+      code: ${{ steps.detect.outputs.code }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - id: detect
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          code=true
+          if [ -n "$BASE" ] && [ "$(python3 scripts/ci_docs_only.py "$BASE" "$HEAD")" = true ]; then
+            code=false
+          fi
+          echo "code=$code" | tee -a "$GITHUB_OUTPUT"
+
   lint:
     name: Ruff lint & format
     runs-on: ubuntu-latest
@@ -26,6 +53,8 @@ jobs:
 
   pylint:
     name: Pylint
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
@@ -44,6 +73,8 @@ jobs:
 
   typecheck:
     name: Pyright
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
@@ -62,6 +93,8 @@ jobs:
 
   test:
     name: Tests (${{ matrix.ha-channel }}, ${{ matrix.suite }})
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
